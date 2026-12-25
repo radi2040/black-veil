@@ -6,7 +6,7 @@ This workspace contains the complete **Capacitor + Gradle** Android project unde
 
 ## Prerequisites
 - **Node.js** 24+ and **Bun** (the repository's `bun.lock` is the dependency lockfile)
-- **Android Studio** (or standalone Android SDK Command-Line Tools with API 36 & Build Tools)
+- **Android Studio** (or standalone Android SDK Command-Line Tools with API 37 & Build Tools)
 - **JDK 21** (bundled with modern Android Studio)
 
 ## 1. Build & Sync Web Bundle into Android Assets
