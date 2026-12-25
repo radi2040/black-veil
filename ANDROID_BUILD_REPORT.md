@@ -14,7 +14,7 @@
 | Display name | `BLACK VEIL` |
 | Orientation | Landscape (`sensorLandscape`) |
 | Android minimum SDK | 26 |
-| Android compile / target SDK | 37 / 37 |
+| Android compile / target SDK | 36 / 36 |
 | Android Gradle Plugin | 9.4.1 |
 | Gradle wrapper | 9.8.2 |
 | Java source / target | 21 |
@@ -25,7 +25,7 @@ The Capacitor configuration is in `capacitor.config.ts`; Android build settings 
 `android/app/src/main/AndroidManifest.xml`.
 
 The cloud workflow is `.github/workflows/android-build.yml`. It syncs the Capacitor web
-assets, installs Android API 37, builds a debug APK and release AAB, and uploads them as
+assets, installs Android API 36, builds a debug APK and release AAB, and uploads them as
 the `BLACK-VEIL-android` Actions artifact. Without signing secrets, the AAB is unsigned;
 the debug APK is installable for testing.
 
@@ -52,7 +52,7 @@ the debug APK is installable for testing.
 ## Unresolved items
 
 1. Provide a network path to Google's Maven repository (`dl.google.com`) and an Android
-   SDK containing API 37 and the required build tools, then rerun `cd android && ./gradlew
+   SDK containing API 36 and the required build tools, then rerun `cd android && ./gradlew
    assembleDebug`.
 2. Install the resulting APK on an Android emulator or device and exercise the gameplay,
    controls, orientation, lifecycle, and save/load flows.

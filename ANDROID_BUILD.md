@@ -5,19 +5,15 @@ This workspace contains the complete **Capacitor + Gradle** Android project unde
 > **Environment Note:** The AI Studio Linux build container does not include JDK 21, Gradle build caches, the Android SDK, `keytool`, or `adb`. Therefore `.apk` and `.aab` binaries must be compiled on a workstation (or CI runner) with Android Studio / Android SDK installed.
 
 ## Prerequisites
-- **Node.js** 22+ (24+ recommended if running `@capacitor/cli` v9 commands directly)
-- **Android Studio** (or standalone Android SDK Command-Line Tools with API 35–37 & Build Tools)
+- **Node.js** 24+ and **Bun** (the repository's `bun.lock` is the dependency lockfile)
+- **Android Studio** (or standalone Android SDK Command-Line Tools with API 36 & Build Tools)
 - **JDK 21** (bundled with modern Android Studio)
 
-## 1. Build & Copy Web Bundle into Android Assets
+## 1. Build & Sync Web Bundle into Android Assets
 ```bash
-npm install
-npm run build
-rm -rf android/app/src/main/assets/public
-mkdir -p android/app/src/main/assets/public
-cp -r dist/* android/app/src/main/assets/public/
+bun install --frozen-lockfile
+bun run cap:sync
 ```
-*(If using Node 24+, you can also run `npm run cap:sync`.)*
 
 ## 2. Build Debug APK (Install & Test on Phone)
 ```bash
