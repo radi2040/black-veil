@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">BLACK VEIL</string>
+    <string name="title_activity_main">BLACK VEIL</string>
+    <string name="package_name">com.blackveil.noir</string>
+    <string name="custom_url_scheme">com.blackveil.noir</string>
+</resources>

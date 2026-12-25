@@ -1,0 +1,44 @@
+{
+  "chapters": [
+    {
+      "id": "ch01_city",
+      "file": "ch01_city.mp3",
+      "durationSec": 24.24
+    },
+    {
+      "id": "ch02_arteries",
+      "file": "ch02_arteries.mp3",
+      "durationSec": 19.944
+    },
+    {
+      "id": "ch03_vantage",
+      "file": "ch03_vantage.mp3",
+      "durationSec": 27.48
+    },
+    {
+      "id": "ch04_surveillance",
+      "file": "ch04_surveillance.mp3",
+      "durationSec": 25.56
+    },
+    {
+      "id": "ch05_lab",
+      "file": "ch05_lab.mp3",
+      "durationSec": 21.624
+    },
+    {
+      "id": "ch06_discovery",
+      "file": "ch06_discovery.mp3",
+      "durationSec": 26.568
+    },
+    {
+      "id": "ch07_vanished",
+      "file": "ch07_vanished.mp3",
+      "durationSec": 20.16
+    },
+    {
+      "id": "ch08_detective",
+      "file": "ch08_detective.mp3",
+      "durationSec": 23.52
+    }
+  ]
+}
