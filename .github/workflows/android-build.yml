@@ -1,0 +1,105 @@
+name: Build Android APK & AAB
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/android-build.yml"
+      - "android/**"
+      - "src/**"
+      - "package.json"
+      - "bun.lock"
+      - "capacitor.config.ts"
+      - "vite.config.ts"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build BLACK VEIL Android packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies and sync Android assets
+        run: |
+          bun install --frozen-lockfile
+          bun run cap:sync
+
+      - name: Install Android API 37
+        run: sdkmanager --install "platforms;android-37"
+
+      - name: Configure optional release signing
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.BLACKVEIL_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.BLACKVEIL_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BLACKVEIL_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.BLACKVEIL_KEY_PASSWORD }}
+        run: |
+          provided=0
+          for value in "$KEYSTORE_BASE64" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD"; do
+            if [[ -n "$value" ]]; then
+              provided=$((provided + 1))
+            fi
+          done
+
+          if [[ "$provided" -ne 0 && "$provided" -ne 4 ]]; then
+            echo "Configure all four BLACKVEIL signing secrets, or leave all of them unset." >&2
+            exit 1
+          fi
+
+          if [[ "$provided" -eq 4 ]]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/blackveil-release.jks"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Release AAB will be unsigned; configure signing secrets for Play Store use."
+          fi
+
+      - name: Build debug APK and release AAB
+        env:
+          BLACKVEIL_KEYSTORE_PATH: ${{ runner.temp }}/blackveil-release.jks
+          BLACKVEIL_STORE_PASSWORD: ${{ secrets.BLACKVEIL_STORE_PASSWORD }}
+          BLACKVEIL_KEY_ALIAS: ${{ secrets.BLACKVEIL_KEY_ALIAS }}
+          BLACKVEIL_KEY_PASSWORD: ${{ secrets.BLACKVEIL_KEY_PASSWORD }}
+        run: |
+          cd android
+          ./gradlew --no-daemon assembleDebug bundleRelease
+
+      - name: Prepare named APK
+        run: |
+          mkdir -p artifacts
+          cp android/app/build/outputs/apk/debug/app-debug.apk artifacts/BLACK-VEIL.apk
+          cp android/app/build/outputs/bundle/release/app-release.aab artifacts/app-release.aab
+
+      - name: Upload APK and AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLACK-VEIL-android
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 30
