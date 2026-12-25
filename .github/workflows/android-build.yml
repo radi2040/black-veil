@@ -40,15 +40,15 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools platforms;android-37
+
       - name: Install dependencies and sync Android assets
         run: |
           bun install --frozen-lockfile
           bun run cap:sync
-
-      - name: Install Android API 37 and accept licenses
-        run: |
-          yes | sdkmanager --licenses
-          sdkmanager --install "platforms;android-37"
 
       - name: Configure optional release signing
         id: signing
