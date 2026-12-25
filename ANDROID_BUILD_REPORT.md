@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-25
 
-**Status:** Local APK not produced; the local Android build environment is blocked before compilation. A GitHub Actions build workflow has been added and will run when pushed to `main`.
+**Status:** The GitHub Actions build succeeded on `fix/android-compile-sdk-37` and produced the debug APK and release AAB. The AAB is unsigned because release signing secrets are not configured. Local builds remain blocked because `dl.google.com` cannot be resolved in this environment.
 
 ## Project configuration
 
@@ -40,6 +40,11 @@ the debug APK is installable for testing.
 - `./gradlew assembleDebug` — blocked during Gradle project configuration. Gradle could
   not resolve `com.android.tools.build:gradle:9.4.1` or
   `com.google.gms:google-services:4.5.0` because `dl.google.com` could not be resolved.
+- A cloud build confirmed that AndroidX Core 1.19.1 requires compile SDK 37, which is not
+  yet available from the Android SDK package repository. The project pins AndroidX Core
+  1.18.0 to remain compatible with the available API 36 platform.
+- A subsequent cloud build passed with the API 36-compatible pin and uploaded the
+  `BLACK-VEIL-android` artifact.
 - Android SDK, `adb`, and emulator — not installed or discoverable in this environment.
   Therefore APK installation and device testing were not possible.
 - Arabic subtitles — no Arabic text or Arabic subtitle language/rendering path was found
