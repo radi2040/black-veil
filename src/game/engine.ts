@@ -37,7 +37,13 @@ import {
   PuzzleProgressState,
   PuzzleSpec,
 } from './puzzleSystem';
-import { buildCharacterRig, CharacterRig, disposeCharacterRig, updateCharacterPose } from './models';
+import {
+  buildCharacterRig,
+  CharacterRig,
+  disposeCharacterRig,
+  triggerCharacterAction,
+  updateCharacterPose,
+} from './models';
 import { buildDistrict, BuiltDistrict } from './worldBuilder';
 import {
   evaluateWeatherCycle,
@@ -137,6 +143,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   sfxVolume: 0.85,
   mouseSensitivity: 1.0,
   touchSensitivity: 1.0,
+  moveSensitivity: 1.0,
+  joystickMode: 'floating',
   touchOpacity: 0.88,
   quality: 'medium',
   adaptiveQuality: true,
@@ -156,9 +164,16 @@ export function loadSavedSettings(): GameSettings {
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
     const difficulty =
       parsed.difficulty === 'hard' || parsed.difficulty === 'expert' ? parsed.difficulty : 'normal';
+    const moveSensitivity =
+      typeof parsed.moveSensitivity === 'number' && Number.isFinite(parsed.moveSensitivity)
+        ? Math.max(0.5, Math.min(1.8, parsed.moveSensitivity))
+        : DEFAULT_SETTINGS.moveSensitivity;
+    const joystickMode = parsed.joystickMode === 'fixed' ? 'fixed' : 'floating';
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      moveSensitivity,
+      joystickMode,
       targetFps: parsed.targetFps === 60 ? 60 : 30,
       language: parsed.language === 'fr' ? 'fr' : 'en',
       difficulty,
@@ -235,7 +250,11 @@ export class GlassCityEngine {
   private playerX = 0;
   private playerZ = 11.5;
   private playerYaw = 0;
+  private playerVelX = 0;
+  private playerVelZ = 0;
   private playerSpeed = 0;
+  private playerAccel = 0;
+  private playerTurnRate = 0;
   private crouching = false;
   private running = false;
   private hp = 100;
@@ -253,12 +272,16 @@ export class GlassCityEngine {
   private footstepAccum = 0;
   private combatCooldown = 0;
 
-  // Camera
+  // Camera (independent smooth 360° orbit with spring-arm collision)
   private camYaw = 0;
+  private targetCamYaw = 0;
   private camPitch = 0.28;
-  private camDist = 6.2;
+  private targetCamPitch = 0.28;
+  private camDist = 6.0;
+  private camCurrentDist = 6.0;
   private cameraShake = 0;
   private isDraggingLook = false;
+  private activeLookPointerId: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
 
@@ -316,7 +339,8 @@ export class GlassCityEngine {
   private onKeyUpBound: (e: KeyboardEvent) => void;
   private onPointerDownBound: (e: PointerEvent) => void;
   private onPointerMoveBound: (e: PointerEvent) => void;
-  private onPointerUpBound: () => void;
+  private onPointerUpBound: (e: PointerEvent) => void;
+  private onBlurBound: () => void;
   private onContextLostBound: (e: Event) => void;
   private onContextRestoredBound: () => void;
   private onVisibilityChangeBound: () => void;
@@ -397,9 +421,13 @@ export class GlassCityEngine {
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
     this.onPointerDownBound = (e) => this.handlePointerDown(e);
     this.onPointerMoveBound = (e) => this.handlePointerMove(e);
-    this.onPointerUpBound = () => {
-      this.isDraggingLook = false;
+    this.onPointerUpBound = (e) => {
+      if (this.activeLookPointerId === null || e.pointerId === this.activeLookPointerId) {
+        this.isDraggingLook = false;
+        this.activeLookPointerId = null;
+      }
     };
+    this.onBlurBound = () => this.clearAllInput();
     this.onContextLostBound = (e) => {
       e.preventDefault();
       this.contextLost = true;
@@ -427,6 +455,7 @@ export class GlassCityEngine {
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
+    window.addEventListener('blur', this.onBlurBound);
     document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
     window.addEventListener('pagehide', this.onPageHideBound);
     const canvas = this.renderer.domElement;
@@ -434,6 +463,7 @@ export class GlassCityEngine {
     window.addEventListener('pointerdown', this.onUnlockAudioBound, { once: true });
     window.addEventListener('pointermove', this.onPointerMoveBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerUpBound);
     canvas.addEventListener('webglcontextlost', this.onContextLostBound);
     canvas.addEventListener('webglcontextrestored', this.onContextRestoredBound);
 
@@ -454,16 +484,24 @@ export class GlassCityEngine {
     }
   }
 
+  private clearAllInput(): void {
+    this.keys.clear();
+    this.touch.moveX = 0;
+    this.touch.moveZ = 0;
+    this.touch.lookDeltaX = 0;
+    this.touch.lookDeltaY = 0;
+    this.touch.sprint = false;
+    this.isDraggingLook = false;
+    this.activeLookPointerId = null;
+  }
+
   public pauseForBackground(): void {
     if (this.appSuspended || this.disposed) return;
     this.appSuspended = true;
     this.loopRunning = false;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
-    this.keys.clear();
-    this.touch.moveX = 0;
-    this.touch.moveZ = 0;
-    this.touch.sprint = false;
+    this.clearAllInput();
     if (this.mode === 'playing') {
       this.saveToSlot('auto', false);
     }
@@ -681,7 +719,14 @@ export class GlassCityEngine {
     this.playerX = sp.x;
     this.playerZ = sp.z;
     this.playerYaw = sp.yaw;
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
+    this.playerSpeed = 0;
+    this.playerAccel = 0;
+    this.playerTurnRate = 0;
     this.camYaw = sp.yaw;
+    this.targetCamYaw = sp.yaw;
+    this.targetCamPitch = this.camPitch;
     this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
     this.playerRig.root.rotation.y = this.playerYaw;
 
@@ -835,9 +880,10 @@ export class GlassCityEngine {
     if (!DISTRICTS[id]) return;
     this.vibrate(14);
     this.audio.playDoor();
-    this.keys.clear();
-    this.touch.moveX = 0;
-    this.touch.moveZ = 0;
+    this.clearAllInput();
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
+    this.playerSpeed = 0;
     this.transitioning = true;
     this.transitionTargetName = DISTRICTS[id].name;
     this.transitionTargetSector = DISTRICTS[id].sector;
@@ -877,13 +923,15 @@ export class GlassCityEngine {
   }
 
   private snapCamera(): void {
-    const dist = this.crouching ? this.camDist * 0.85 : this.camDist;
+    const desiredDist = this.crouching ? this.camDist * 0.85 : this.camDist;
     const targetY = this.crouching ? 1.15 : 1.55;
     _camTarget.set(this.playerX, targetY, this.playerZ);
-    const sx = Math.sin(this.camYaw) * Math.cos(this.camPitch) * dist;
-    const sy = Math.sin(this.camPitch) * dist;
-    const sz = Math.cos(this.camYaw) * Math.cos(this.camPitch) * dist;
-    this.camera.position.set(this.playerX + sx, targetY + sy, this.playerZ + sz);
+    const clearDist = this.computeCameraClearDist(this.playerX, targetY, this.playerZ, this.camYaw, this.camPitch, desiredDist);
+    this.camCurrentDist = clearDist;
+    const sx = Math.sin(this.camYaw) * Math.cos(this.camPitch) * clearDist;
+    const sy = Math.sin(this.camPitch) * clearDist;
+    const sz = Math.cos(this.camYaw) * Math.cos(this.camPitch) * clearDist;
+    this.camera.position.set(this.playerX + sx, Math.max(0.55, targetY + sy), this.playerZ + sz);
     this.camera.lookAt(_camTarget);
   }
 
@@ -938,11 +986,16 @@ export class GlassCityEngine {
     this.crouching = false;
     this.running = false;
     this.aimTimer = 0;
+    this.playerVelX = 0;
+    this.playerVelZ = 0;
+    this.playerSpeed = 0;
+    this.playerAccel = 0;
+    this.playerTurnRate = 0;
   }
 
   public setMode(mode: GameMode): void {
     this.mode = mode;
-    this.keys.clear();
+    this.clearAllInput();
     this.callbacks.onModeChange(mode);
     this.emitHud();
   }
@@ -994,18 +1047,32 @@ export class GlassCityEngine {
     this.emitHud();
   }
 
+  private isTouchControlsActive(): boolean {
+    if (this.settings.showTouchControls === 'on') return true;
+    if (this.settings.showTouchControls === 'off') return false;
+    if (typeof window === 'undefined') return false;
+    return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+  }
+
   public setTouchInput(state: Partial<TouchInputState>): void {
-    if (state.moveX !== undefined) this.touch.moveX = state.moveX;
-    if (state.moveZ !== undefined) this.touch.moveZ = state.moveZ;
+    if (state.moveX !== undefined) this.touch.moveX = THREE.MathUtils.clamp(state.moveX, -1, 1);
+    if (state.moveZ !== undefined) this.touch.moveZ = THREE.MathUtils.clamp(state.moveZ, -1, 1);
     if (state.sprint !== undefined) this.touch.sprint = state.sprint;
-    const sens = this.settings.touchSensitivity ?? this.settings.mouseSensitivity;
-    if (state.lookDeltaX) this.camYaw -= state.lookDeltaX * 0.0048 * sens;
+
+    const sens = this.settings.touchSensitivity ?? 1.0;
+    const minDim = Math.max(320, Math.min(this.container.clientWidth || 640, this.container.clientHeight || 360));
+    const yawScale = (Math.PI * 1.12 / minDim) * sens;
+    const pitchScale = (Math.PI * 0.62 / minDim) * sens;
+
+    if (state.lookDeltaX) {
+      this.targetCamYaw -= state.lookDeltaX * yawScale;
+    }
     if (state.lookDeltaY) {
       const sign = this.settings.invertY ? -1 : 1;
-      this.camPitch = THREE.MathUtils.clamp(
-        this.camPitch + state.lookDeltaY * 0.0032 * sign * sens,
-        0.1,
-        0.92
+      this.targetCamPitch = THREE.MathUtils.clamp(
+        this.targetCamPitch + state.lookDeltaY * pitchScale * sign,
+        -0.08,
+        1.12
       );
     }
   }
@@ -1028,6 +1095,7 @@ export class GlassCityEngine {
     }
     this.medstims -= 1;
     this.hp = Math.min(this.maxHp, this.hp + 45);
+    triggerCharacterAction(this.playerRig, 'interact', 0.45);
     this.audio.playBeep(520, 0.14);
     this.showToast('Med-Stim injected (+45 HP).');
     this.emitHud();
@@ -1040,6 +1108,7 @@ export class GlassCityEngine {
     const load = Math.min(needed, this.reserveAmmo);
     this.ammo += load;
     this.reserveAmmo -= load;
+    triggerCharacterAction(this.playerRig, 'reload', 0.62);
     this.audio.playBeep(320, 0.08);
     this.showToast('Magazine reloaded.');
     this.emitHud();
@@ -1352,6 +1421,7 @@ export class GlassCityEngine {
       this.currentDistrict!.group.remove(mesh);
       this.currentDistrict!.clueMeshes.delete(clueId);
     }
+    triggerCharacterAction(this.playerRig, 'investigate', 0.65);
     this.audio.playClueChime();
     this.showToast(`Evidence Logged: ${clue.title}`);
     this.saveGame(false);
@@ -1483,6 +1553,8 @@ export class GlassCityEngine {
       this.playerZ = s.playerZ;
       this.playerYaw = s.playerYaw ?? 0;
       this.camYaw = this.playerYaw;
+      this.targetCamYaw = this.playerYaw;
+      this.targetCamPitch = this.camPitch;
       this.resolveCollisions();
     }
     this.snapCamera();
@@ -1556,6 +1628,10 @@ export class GlassCityEngine {
   private handlePointerDown(e: PointerEvent): void {
     this.audio.init();
     if (this.mode !== 'playing') return;
+    // Prevent touch joystick / stray lower-left taps from ever grabbing the camera
+    if (e.pointerType === 'touch' && this.isTouchControlsActive()) return;
+    if (this.activeLookPointerId !== null) return;
+    this.activeLookPointerId = e.pointerId;
     this.isDraggingLook = true;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
@@ -1563,28 +1639,38 @@ export class GlassCityEngine {
 
   private handlePointerMove(e: PointerEvent): void {
     if (!this.isDraggingLook || this.mode !== 'playing') return;
+    if (this.activeLookPointerId !== null && e.pointerId !== this.activeLookPointerId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
-    this.camYaw -= dx * 0.005 * this.settings.mouseSensitivity;
+    this.targetCamYaw -= dx * 0.0052 * this.settings.mouseSensitivity;
     const sign = this.settings.invertY ? -1 : 1;
-    this.camPitch = THREE.MathUtils.clamp(
-      this.camPitch + dy * 0.004 * sign * this.settings.mouseSensitivity,
-      0.08,
-      0.92
+    this.targetCamPitch = THREE.MathUtils.clamp(
+      this.targetCamPitch + dy * 0.004 * sign * this.settings.mouseSensitivity,
+      -0.08,
+      1.12
     );
+  }
+
+  private normalizeAngleDelta(delta: number): number {
+    let d = delta;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
   }
 
   private resolveCollisions(): void {
     const d = this.currentDistrict;
     if (!d) return;
-    const r = 0.45;
-    this.playerX = THREE.MathUtils.clamp(this.playerX, d.bounds.minX + r, d.bounds.maxX - r);
-    this.playerZ = THREE.MathUtils.clamp(this.playerZ, d.bounds.minZ + r, d.bounds.maxZ - r);
-
-    for (const c of d.colliders) {
-      this.pushOutAABB(c, r);
+    const r = 0.39;
+    // 3-iteration depenetration guarantees smooth sliding at multi-wall corners and narrow doorways
+    for (let iter = 0; iter < 3; iter++) {
+      this.playerX = THREE.MathUtils.clamp(this.playerX, d.bounds.minX + r, d.bounds.maxX - r);
+      this.playerZ = THREE.MathUtils.clamp(this.playerZ, d.bounds.minZ + r, d.bounds.maxZ - r);
+      for (const c of d.colliders) {
+        this.pushOutAABB(c, r);
+      }
     }
   }
 
@@ -1616,6 +1702,7 @@ export class GlassCityEngine {
   }
 
   private updatePlayer(dt: number, elapsed: number): void {
+    // Combine analog floating joystick + digital keyboard input
     let moveRight = this.touch.moveX;
     let moveForward = -this.touch.moveZ;
 
@@ -1624,42 +1711,133 @@ export class GlassCityEngine {
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) moveRight += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) moveRight -= 1;
 
-    const mag = Math.hypot(moveRight, moveForward);
-    const wantsSprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.touch.sprint;
-    this.running = wantsSprint && !this.crouching && mag > 0.1;
+    // True circular normalization so diagonals never exceed full speed and partial stick tilts stay smooth
+    let inputMag = Math.hypot(moveRight, moveForward);
+    if (inputMag > 1) {
+      moveRight /= inputMag;
+      moveForward /= inputMag;
+      inputMag = 1;
+    }
 
-    const targetSpeed = mag > 0.05 ? (this.crouching ? 2.4 : this.running ? 6.6 : 4.1) : 0;
-    this.playerSpeed = THREE.MathUtils.damp(this.playerSpeed, targetSpeed, 12, dt);
+    const hasInput = inputMag > 0.02;
+    const moveSens = Math.max(0.5, Math.min(1.8, this.settings.moveSensitivity ?? 1.0));
+    const wantsSprint =
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      this.touch.sprint;
 
-    if (mag > 0.05) {
-      moveRight /= Math.max(1, mag);
-      moveForward /= Math.max(1, mag);
+    // Smooth analog walk/run curve scaled by player's movement sensitivity preference
+    const analogScale = hasInput ? THREE.MathUtils.clamp(Math.pow(inputMag, 1.08) * (0.85 + 0.15 * moveSens), 0, 1.15) : 0;
+    const walkMax = 4.25 * (0.82 + 0.18 * moveSens);
+    const runMax = 6.95 * (0.88 + 0.12 * moveSens);
+    const crouchMax = 2.45 * (0.85 + 0.15 * moveSens);
+
+    this.running = hasInput && wantsSprint && !this.crouching && inputMag > 0.35;
+    const targetSpeed = hasInput
+      ? (this.crouching ? crouchMax : this.running ? runMax : walkMax) * Math.min(1, analogScale)
+      : 0;
+
+    // Camera-relative world movement direction (uses smoothed camYaw so camera never fights input)
+    let targetVelX = 0;
+    let targetVelZ = 0;
+    let inputDirX = 0;
+    let inputDirZ = 0;
+
+    if (hasInput) {
+      const dirX = moveRight / inputMag;
+      const dirF = moveForward / inputMag;
       const sinY = Math.sin(this.camYaw);
       const cosY = Math.cos(this.camYaw);
-      const worldX = -sinY * moveForward + cosY * moveRight;
-      const worldZ = -cosY * moveForward - sinY * moveRight;
+      inputDirX = -sinY * dirF + cosY * dirX;
+      inputDirZ = -cosY * dirF - sinY * dirX;
+      targetVelX = inputDirX * targetSpeed;
+      targetVelZ = inputDirZ * targetSpeed;
+    }
 
-      this.playerX += worldX * this.playerSpeed * dt;
-      this.playerZ += worldZ * this.playerSpeed * dt;
-      this.resolveCollisions();
+    // Momentum-preserving acceleration / snappy direction reversal / smooth deceleration stop
+    const prevSpeed = this.playerSpeed;
+    let dampRate = hasInput ? 16 : 14;
+    if (hasInput && prevSpeed > 0.5) {
+      const velDot = (this.playerVelX * inputDirX + this.playerVelZ * inputDirZ) / prevSpeed;
+      if (velDot < 0) dampRate = 22; // crisp pivot stop when reversing 180°
+    }
 
-      const desiredYaw = Math.atan2(worldX, worldZ);
-      let delta = desiredYaw - this.playerYaw;
-      while (delta > Math.PI) delta -= Math.PI * 2;
-      while (delta < -Math.PI) delta += Math.PI * 2;
-      this.playerYaw += delta * Math.min(1, dt * 11);
+    this.playerVelX = THREE.MathUtils.damp(this.playerVelX, targetVelX, dampRate, dt);
+    this.playerVelZ = THREE.MathUtils.damp(this.playerVelZ, targetVelZ, dampRate, dt);
 
-      this.footstepAccum += this.playerSpeed * dt;
-      const stepDist = this.crouching ? 1.5 : this.running ? 2.0 : 1.7;
-      if (this.footstepAccum >= stepDist && this.currentDistrict) {
+    // Zero out micro-velocity drift at rest
+    this.playerSpeed = Math.hypot(this.playerVelX, this.playerVelZ);
+    if (!hasInput && this.playerSpeed < 0.04) {
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
+      this.playerSpeed = 0;
+    }
+    this.playerAccel = (this.playerSpeed - prevSpeed) / Math.max(0.001, dt);
+
+    // Apply substepped velocity so the character slides cleanly around corners and never tunnels
+    if (this.playerSpeed > 0.001) {
+      const totalMove = this.playerSpeed * dt;
+      const steps = totalMove > 0.14 ? Math.min(4, Math.ceil(totalMove / 0.14)) : 1;
+      const stepDt = dt / steps;
+      const prevX = this.playerX;
+      const prevZ = this.playerZ;
+      for (let s = 0; s < steps; s++) {
+        this.playerX += this.playerVelX * stepDt;
+        this.playerZ += this.playerVelZ * stepDt;
+        this.resolveCollisions();
+      }
+      // Dampen velocity along blocked normal when rubbing directly against a wall
+      const movedX = (this.playerX - prevX) / Math.max(0.0001, dt);
+      const movedZ = (this.playerZ - prevZ) / Math.max(0.0001, dt);
+      const actualSpeed = Math.hypot(movedX, movedZ);
+      if (actualSpeed < this.playerSpeed * 0.55) {
+        this.playerSpeed = actualSpeed;
+      }
+
+      this.footstepAccum += actualSpeed * dt;
+      const stepDist = this.crouching ? 1.45 : this.running ? 2.05 : 1.65;
+      if (this.footstepAccum >= stepDist && this.currentDistrict && actualSpeed > 0.45) {
         this.footstepAccum = 0;
         this.audio.playFootstep(this.currentDistrict.surface, this.crouching);
       }
     }
 
+    // Smooth frame-rate independent 360-degree character rotation facing intended direction
+    const prevYaw = this.playerYaw;
+    if (this.aimTimer > 0) {
+      // Gently align body forward when aiming/shooting
+      const aimYaw = Math.atan2(-Math.sin(this.camYaw), -Math.cos(this.camYaw));
+      const delta = this.normalizeAngleDelta(aimYaw - this.playerYaw);
+      this.playerYaw += delta * (1 - Math.exp(-16 * dt));
+    } else if (hasInput) {
+      const desiredYaw = Math.atan2(inputDirX, inputDirZ);
+      const delta = this.normalizeAngleDelta(desiredYaw - this.playerYaw);
+      // Faster initial turn when changing sharply, buttery finish approaching target angle
+      const turnGain = Math.abs(delta) > 1.6 ? 15.5 : 12.5;
+      this.playerYaw += delta * (1 - Math.exp(-turnGain * dt));
+    }
+    // Keep yaw wrapped cleanly in [-PI, PI] for floating-point precision
+    this.playerYaw = this.normalizeAngleDelta(this.playerYaw);
+    this.playerTurnRate = this.normalizeAngleDelta(this.playerYaw - prevYaw) / Math.max(0.001, dt);
+
+    // Subtle head glance toward camera look direction when idling or walking
+    const camForwardYaw = Math.atan2(-Math.sin(this.camYaw), -Math.cos(this.camYaw));
+    const lookOffset = this.normalizeAngleDelta(camForwardYaw - this.playerYaw);
+
     this.playerRig.root.position.set(this.playerX, 0, this.playerZ);
     this.playerRig.root.rotation.y = this.playerYaw;
-    updateCharacterPose(this.playerRig, elapsed, this.playerSpeed, this.crouching, this.aimTimer > 0, false);
+    updateCharacterPose(
+      this.playerRig,
+      elapsed,
+      this.playerSpeed,
+      this.crouching,
+      this.aimTimer > 0,
+      false,
+      dt,
+      this.playerTurnRate,
+      this.playerAccel,
+      lookOffset
+    );
 
     if (this.aimTimer > 0) this.aimTimer -= dt;
     if (this.shootCooldown > 0) this.shootCooldown -= dt;
@@ -1779,7 +1957,7 @@ export class GlassCityEngine {
       n.speed = THREE.MathUtils.damp(n.speed, targetSpeed, 10, dt);
       n.rig.root.position.set(n.x, 0, n.z);
       n.rig.root.rotation.y = n.yaw;
-      updateCharacterPose(n.rig, elapsed + n.x * 0.2, n.speed, false, n.state === 'combat' || n.state === 'pursue', false);
+      updateCharacterPose(n.rig, elapsed + n.x * 0.2, n.speed, false, n.state === 'combat' || n.state === 'pursue', false, dt);
 
       if (n.rig.alertMarker) {
         n.rig.alertMarker.visible = n.state === 'suspicious' || n.state === 'pursue' || n.state === 'combat';
@@ -1796,18 +1974,36 @@ export class GlassCityEngine {
       return;
     }
 
-    let bestDist = 3.3;
+    let bestScore = Infinity;
     let prompt: HudPrompt | null = null;
     let action: (() => void) | null = null;
+    const faceX = Math.sin(this.playerYaw);
+    const faceZ = Math.cos(this.playerYaw);
+    const scoreOf = (x: number, z: number, dist: number): number => {
+      const dx = (x - this.playerX) / Math.max(0.01, dist);
+      const dz = (z - this.playerZ) / Math.max(0.01, dist);
+      const dot = dx * faceX + dz * faceZ;
+      return dist - dot * 0.55;
+    };
+    const faceToward = (x: number, z: number) => {
+      const dx = x - this.playerX;
+      const dz = z - this.playerZ;
+      if (Math.hypot(dx, dz) > 0.08) {
+        this.playerYaw = Math.atan2(dx, dz);
+      }
+    };
 
     // 1. Stealth takedown behind unaware hostile NPC
     for (const n of this.npcs) {
       if (n.state === 'down' || !n.hostile || n.state === 'combat') continue;
       const dist = Math.hypot(n.x - this.playerX, n.z - this.playerZ);
-      if (dist < 2.2 && dist < bestDist) {
-        bestDist = dist;
+      const sc = scoreOf(n.x, n.z, dist);
+      if (dist < 2.3 && sc < bestScore) {
+        bestScore = sc;
         prompt = { key: 'E', label: `Takedown ${n.spec.name}`, sublabel: 'Silent strike', kind: 'takedown' };
         action = () => {
+          faceToward(n.x, n.z);
+          triggerCharacterAction(this.playerRig, 'interact', 0.45);
           n.hp = 0;
           n.state = 'down';
           this.downedNpcIds.add(n.spec.id);
@@ -1823,10 +2019,14 @@ export class GlassCityEngine {
     for (const clue of d.clues) {
       if (this.collectedClues.has(clue.id)) continue;
       const dist = Math.hypot(clue.x - this.playerX, clue.z - this.playerZ);
-      if (dist < 2.8 && dist < bestDist) {
-        bestDist = dist;
+      const sc = scoreOf(clue.x, clue.z, dist);
+      if (dist < 2.9 && sc < bestScore) {
+        bestScore = sc;
         prompt = { key: 'E', label: `Inspect ${clue.title}`, sublabel: 'Evidence', kind: 'clue' };
-        action = () => this.collectClue(clue.id);
+        action = () => {
+          faceToward(clue.x, clue.z);
+          this.collectClue(clue.id);
+        };
       }
     }
 
@@ -1834,10 +2034,13 @@ export class GlassCityEngine {
     for (const pk of d.pickups) {
       if (this.collectedPickups.has(pk.id)) continue;
       const dist = Math.hypot(pk.x - this.playerX, pk.z - this.playerZ);
-      if (dist < 2.4 && dist < bestDist) {
-        bestDist = dist;
+      const sc = scoreOf(pk.x, pk.z, dist);
+      if (dist < 2.6 && sc < bestScore) {
+        bestScore = sc;
         prompt = { key: 'E', label: `Take ${pk.label}`, kind: 'pickup' };
         action = () => {
+          faceToward(pk.x, pk.z);
+          triggerCharacterAction(this.playerRig, 'pickup', 0.5);
           this.collectedPickups.add(pk.id);
           if (pk.type === 'ammo') {
             this.reserveAmmo += pk.amount ?? 8;
@@ -1861,10 +2064,13 @@ export class GlassCityEngine {
     for (const n of this.npcs) {
       if (n.state === 'down' || !n.spec.dialogueId) continue;
       const dist = Math.hypot(n.x - this.playerX, n.z - this.playerZ);
-      if (dist < 3.0 && dist < bestDist) {
-        bestDist = dist;
+      const sc = scoreOf(n.x, n.z, dist);
+      if (dist < 3.1 && sc < bestScore) {
+        bestScore = sc;
         prompt = { key: 'E', label: `Speak to ${n.spec.name}`, sublabel: 'Interrogate', kind: 'npc' };
         action = () => {
+          faceToward(n.x, n.z);
+          triggerCharacterAction(this.playerRig, 'interact', 0.45);
           const tree = DIALOGUES[n.spec.dialogueId!];
           if (tree) {
             this.setMode('dialogue');
@@ -1877,8 +2083,9 @@ export class GlassCityEngine {
     // 5. Doors
     for (const door of d.doors) {
       const dist = Math.hypot(door.x - this.playerX, door.z - this.playerZ);
-      if (dist < 3.3 && dist < bestDist) {
-        bestDist = dist;
+      const sc = scoreOf(door.x, door.z, dist);
+      if (dist < 3.5 && sc < bestScore) {
+        bestScore = sc;
         const hasItem = door.requiredItemId ? this.inventoryIds.has(door.requiredItemId) : false;
         const isUnlocked =
           this.unlockedDoors.has(door.id) ||
@@ -1887,16 +2094,24 @@ export class GlassCityEngine {
 
         if (isUnlocked) {
           prompt = { key: 'E', label: `Enter ${door.label}`, sublabel: DISTRICTS[door.targetDistrict].sector, kind: 'door' };
-          action = () => this.transitionToDistrict(door.targetDistrict, door.targetSpawn);
+          action = () => {
+            faceToward(door.x, door.z);
+            triggerCharacterAction(this.playerRig, 'door', 0.5);
+            this.transitionToDistrict(door.targetDistrict, door.targetSpawn);
+          };
         } else if (door.keypadCode) {
           prompt = { key: 'E', label: `Unlock ${door.label}`, sublabel: 'Security keypad', kind: 'locked' };
           action = () => {
+            faceToward(door.x, door.z);
+            triggerCharacterAction(this.playerRig, 'interact', 0.45);
             this.setMode('keypad');
             this.callbacks.onOpenKeypad(door);
           };
         } else {
           prompt = { key: 'E', label: door.label, sublabel: door.lockedMessage ?? 'Locked', kind: 'locked' };
           action = () => {
+            faceToward(door.x, door.z);
+            triggerCharacterAction(this.playerRig, 'door', 0.4);
             this.audio.playBeep(190, 0.14);
             this.showToast(door.lockedMessage ?? 'Access restricted.');
           };
@@ -1969,6 +2184,98 @@ export class GlassCityEngine {
     }
   }
 
+  private computeCameraClearDist(
+    originX: number,
+    originY: number,
+    originZ: number,
+    yaw: number,
+    pitch: number,
+    maxDist: number
+  ): number {
+    const d = this.currentDistrict;
+    if (!d) return maxDist;
+
+    const cosP = Math.cos(pitch);
+    const dirX = Math.sin(yaw) * cosP;
+    const dirY = Math.sin(pitch);
+    const dirZ = Math.cos(yaw) * cosP;
+    let bestT = maxDist;
+    const pad = 0.45;
+
+    // 1. District boundary planes
+    const minX = d.bounds.minX + pad;
+    const maxX = d.bounds.maxX - pad;
+    const minZ = d.bounds.minZ + pad;
+    const maxZ = d.bounds.maxZ - pad;
+    if (dirX < -1e-4) bestT = Math.min(bestT, (minX - originX) / dirX);
+    else if (dirX > 1e-4) bestT = Math.min(bestT, (maxX - originX) / dirX);
+    if (dirZ < -1e-4) bestT = Math.min(bestT, (minZ - originZ) / dirZ);
+    else if (dirZ > 1e-4) bestT = Math.min(bestT, (maxZ - originZ) / dirZ);
+
+    // 2. Ground clearance (allow low noir angles without dipping underground)
+    if (dirY < -1e-4) {
+      bestT = Math.min(bestT, (0.55 - originY) / dirY);
+    }
+
+    // 3. Tall solid colliders (buildings, walls, pillars) using slab ray-vs-AABB intersection
+    for (const c of d.colliders) {
+      const boxH = c.maxY ?? 12;
+      if (boxH < 1.35) continue;
+
+      let tMin = 0;
+      let tMax = bestT;
+
+      // X slab
+      const cMinX = c.minX - 0.25;
+      const cMaxX = c.maxX + 0.25;
+      if (Math.abs(dirX) < 1e-5) {
+        if (originX < cMinX || originX > cMaxX) continue;
+      } else {
+        const inv = 1 / dirX;
+        let t1 = (cMinX - originX) * inv;
+        let t2 = (cMaxX - originX) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      // Y slab
+      if (Math.abs(dirY) < 1e-5) {
+        if (originY < 0 || originY > boxH + 0.25) continue;
+      } else {
+        const inv = 1 / dirY;
+        let t1 = (0 - originY) * inv;
+        let t2 = (boxH + 0.25 - originY) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      // Z slab
+      const cMinZ = c.minZ - 0.25;
+      const cMaxZ = c.maxZ + 0.25;
+      if (Math.abs(dirZ) < 1e-5) {
+        if (originZ < cMinZ || originZ > cMaxZ) continue;
+      } else {
+        const inv = 1 / dirZ;
+        let t1 = (cMinZ - originZ) * inv;
+        let t2 = (cMaxZ - originZ) * inv;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        tMin = Math.max(tMin, t1);
+        tMax = Math.min(tMax, t2);
+        if (tMin > tMax) continue;
+      }
+
+      if (tMin > 0.05 && tMin < bestT) {
+        bestT = tMin;
+      }
+    }
+
+    return Math.max(1.35, bestT);
+  }
+
   private updateCamera(dt: number, elapsed: number): void {
     if (this.mode === 'title') {
       // Dramatic sweeping monochrome noir camera overlooking Place Vendôme monument
@@ -1981,28 +2288,40 @@ export class GlassCityEngine {
       return;
     }
 
-    const d = this.currentDistrict;
+    // Smooth, crisp exponential damping for independent touch/mouse camera orbit
+    const yawDelta = this.normalizeAngleDelta(this.targetCamYaw - this.camYaw);
+    this.camYaw = this.normalizeAngleDelta(this.camYaw + yawDelta * (1 - Math.exp(-24 * dt)));
+    this.camPitch = THREE.MathUtils.damp(this.camPitch, this.targetCamPitch, 24, dt);
+
     const base = this.baseAspectFov;
-    const targetFov = this.running ? base + 5 : this.crouching ? base - 4 : base;
+    const targetFov = this.running ? base + 5.5 : this.crouching ? base - 4 : base;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
       this.camera.updateProjectionMatrix();
     }
 
-    const targetY = this.crouching ? 1.2 : 1.6;
+    const targetY = this.crouching ? 1.18 : 1.58;
     _camTarget.set(this.playerX, targetY, this.playerZ);
 
-    const desiredDist = this.crouching ? 5.1 : this.camDist;
-    const sx = Math.sin(this.camYaw) * Math.cos(this.camPitch) * desiredDist;
-    const sy = Math.sin(this.camPitch) * desiredDist;
-    const sz = Math.cos(this.camYaw) * Math.cos(this.camPitch) * desiredDist;
-    _camDesired.set(this.playerX + sx, targetY + sy, this.playerZ + sz);
+    const desiredDist = this.crouching ? 4.9 : this.running ? 6.45 : this.camDist;
+    const clearDist = this.computeCameraClearDist(
+      this.playerX,
+      targetY,
+      this.playerZ,
+      this.camYaw,
+      this.camPitch,
+      desiredDist
+    );
 
-    // Clamp camera inside interior bounds so it never looks through walls
-    if (d) {
-      _camDesired.x = THREE.MathUtils.clamp(_camDesired.x, d.bounds.minX + 0.6, d.bounds.maxX - 0.6);
-      _camDesired.z = THREE.MathUtils.clamp(_camDesired.z, d.bounds.minZ + 0.6, d.bounds.maxZ - 0.6);
-    }
+    // Pull in rapidly to avoid wall clipping; glide back out gently once clear
+    const distRate = clearDist < this.camCurrentDist ? 22 : 7;
+    this.camCurrentDist = THREE.MathUtils.damp(this.camCurrentDist, clearDist, distRate, dt);
+
+    const cosP = Math.cos(this.camPitch);
+    const sx = Math.sin(this.camYaw) * cosP * this.camCurrentDist;
+    const sy = Math.sin(this.camPitch) * this.camCurrentDist;
+    const sz = Math.cos(this.camYaw) * cosP * this.camCurrentDist;
+    _camDesired.set(this.playerX + sx, Math.max(0.55, targetY + sy), this.playerZ + sz);
 
     if (this.cameraShake > 0) {
       _camDesired.x += (Math.random() - 0.5) * this.cameraShake;
@@ -2010,9 +2329,9 @@ export class GlassCityEngine {
       this.cameraShake = Math.max(0, this.cameraShake - dt * 1.4);
     }
 
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camDesired.x, 10, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camDesired.y, 10, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, 10, dt);
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camDesired.x, 16, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camDesired.y, 16, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camDesired.z, 16, dt);
     this.camera.lookAt(_camTarget);
   }
 
@@ -2514,6 +2833,7 @@ export class GlassCityEngine {
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
+    window.removeEventListener('blur', this.onBlurBound);
     document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     window.removeEventListener('pagehide', this.onPageHideBound);
     window.removeEventListener('pointerdown', this.onUnlockAudioBound);
@@ -2521,6 +2841,7 @@ export class GlassCityEngine {
     canvas.removeEventListener('pointerdown', this.onPointerDownBound);
     window.removeEventListener('pointermove', this.onPointerMoveBound);
     window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerUpBound);
     canvas.removeEventListener('webglcontextlost', this.onContextLostBound);
     canvas.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 

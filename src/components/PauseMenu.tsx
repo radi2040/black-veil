@@ -276,7 +276,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
 
               <div className="space-y-1">
                 <div className="flex justify-between text-neutral-300 uppercase tracking-[0.12em] text-[10px]">
-                  <span>Touch Sensitivity</span>
+                  <span>Camera Sensitivity</span>
                   <span className="font-mono-tabular">{settings.touchSensitivity.toFixed(1)}×</span>
                 </div>
                 <input
@@ -286,6 +286,22 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
                   step={0.1}
                   value={settings.touchSensitivity}
                   onChange={(e) => update('touchSensitivity', parseFloat(e.target.value))}
+                  className="w-full accent-white"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-neutral-300 uppercase tracking-[0.12em] text-[10px]">
+                  <span>Move Sensitivity</span>
+                  <span className="font-mono-tabular">{settings.moveSensitivity.toFixed(1)}×</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={1.8}
+                  step={0.1}
+                  value={settings.moveSensitivity}
+                  onChange={(e) => update('moveSensitivity', parseFloat(e.target.value))}
                   className="w-full accent-white"
                 />
               </div>
@@ -397,23 +413,45 @@ export const PauseMenu: React.FC<PauseMenuProps> = ({
               </button>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="text-neutral-300 uppercase tracking-[0.14em] text-[10px]">Touch Controls</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['auto', 'on', 'off'] as const).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => update('showTouchControls', t)}
-                    className={`min-h-[36px] border uppercase tracking-[0.12em] text-[10px] cursor-pointer ${
-                      settings.showTouchControls === t
-                        ? 'bg-white text-black border-white font-semibold'
-                        : 'border-white/25 text-neutral-300 hover:border-white'
-                    }`}
-                  >
-                    {t}
-                  </button>
-                ))}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <div className="text-neutral-300 uppercase tracking-[0.14em] text-[10px]">Touch Controls</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['auto', 'on', 'off'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => update('showTouchControls', t)}
+                      className={`min-h-[36px] border uppercase tracking-[0.12em] text-[10px] cursor-pointer ${
+                        settings.showTouchControls === t
+                          ? 'bg-white text-black border-white font-semibold'
+                          : 'border-white/25 text-neutral-300 hover:border-white'
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-neutral-300 uppercase tracking-[0.14em] text-[10px]">Joystick Style</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['floating', 'fixed'] as const).map((jm) => (
+                    <button
+                      key={jm}
+                      type="button"
+                      onClick={() => update('joystickMode', jm)}
+                      className={`min-h-[36px] border uppercase tracking-[0.12em] text-[10px] cursor-pointer ${
+                        settings.joystickMode === jm
+                          ? 'bg-white text-black border-white font-semibold'
+                          : 'border-white/25 text-neutral-300 hover:border-white'
+                      }`}
+                    >
+                      {jm}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 

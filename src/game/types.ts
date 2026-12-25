@@ -290,6 +290,8 @@ export interface GameSettings {
   sfxVolume: number;
   mouseSensitivity: number;
   touchSensitivity: number;
+  moveSensitivity: number;
+  joystickMode: 'floating' | 'fixed';
   touchOpacity: number;
   quality: 'high' | 'medium' | 'performance';
   adaptiveQuality: boolean;
@@ -301,6 +303,14 @@ export interface GameSettings {
   difficulty: DifficultyMode;
   hintsEnabled: boolean;
 }
+
+export type CharacterActionKind =
+  | 'none'
+  | 'interact'
+  | 'investigate'
+  | 'door'
+  | 'pickup'
+  | 'reload';
 
 export type SaveSlotId = 'auto' | 'slot_1' | 'slot_2' | 'slot_3';
 

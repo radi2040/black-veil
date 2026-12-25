@@ -1,6 +1,23 @@
 import * as THREE from 'three';
-import { ClueSpec, DoorSpec } from './types';
+import { CharacterActionKind, ClueSpec, DoorSpec } from './types';
 import { getSignTexture, MonochromeTextureSet } from './textures';
+
+export interface CharacterAnimState {
+  stridePhase: number;
+  moveBlend: number;
+  walkRunBlend: number;
+  crouchBlend: number;
+  aimBlend: number;
+  turnLean: number;
+  accelLean: number;
+  stopSettle: number;
+  headYaw: number;
+  prevSpeed: number;
+  actionKind: CharacterActionKind;
+  actionTimer: number;
+  actionDuration: number;
+  downedBlend: number;
+}
 
 export interface CharacterRig {
   root: THREE.Group;
@@ -16,6 +33,7 @@ export interface CharacterRig {
   contactShadow: THREE.Mesh;
   matDark: THREE.MeshStandardMaterial;
   matLight: THREE.MeshStandardMaterial;
+  anim: CharacterAnimState;
 }
 
 export interface CharacterStyleOptions {
@@ -269,6 +287,22 @@ export function buildCharacterRig(
     contactShadow,
     matDark,
     matLight,
+    anim: {
+      stridePhase: 0,
+      moveBlend: 0,
+      walkRunBlend: 0,
+      crouchBlend: 0,
+      aimBlend: 0,
+      turnLean: 0,
+      accelLean: 0,
+      stopSettle: 0,
+      headYaw: 0,
+      prevSpeed: 0,
+      actionKind: 'none',
+      actionTimer: 0,
+      actionDuration: 0.45,
+      downedBlend: 0,
+    },
   };
 }
 
@@ -290,45 +324,184 @@ export function disposeCharacterRig(rig: CharacterRig): void {
   mats.forEach((m) => m.dispose());
 }
 
+export function triggerCharacterAction(
+  rig: CharacterRig,
+  kind: CharacterActionKind,
+  duration = 0.55
+): void {
+  rig.anim.actionKind = kind;
+  rig.anim.actionDuration = Math.max(0.2, duration);
+  rig.anim.actionTimer = rig.anim.actionDuration;
+}
+
 export function updateCharacterPose(
   rig: CharacterRig,
   time: number,
   speed: number,
   crouch: boolean,
   aiming: boolean,
-  downed: boolean
+  downed: boolean,
+  dt = 1 / 60,
+  turnRate = 0,
+  accel = 0,
+  lookYawOffset = 0
 ): void {
+  const a = rig.anim;
+  const safeDt = Math.max(0.001, Math.min(0.08, dt));
+
   if (downed) {
-    rig.bodyPivot.rotation.x = -Math.PI / 2;
-    rig.bodyPivot.position.y = 0.18;
+    a.downedBlend = THREE.MathUtils.damp(a.downedBlend, 1, 10, safeDt);
+    rig.bodyPivot.rotation.x = -Math.PI / 2 * a.downedBlend;
+    rig.bodyPivot.rotation.y = 0;
+    rig.bodyPivot.rotation.z = 0;
+    rig.bodyPivot.position.y = 0.18 * a.downedBlend;
+    if (rig.pistol) rig.pistol.visible = false;
     return;
   }
+  a.downedBlend = 0;
 
-  rig.bodyPivot.rotation.x = crouch ? 0.24 : 0;
-  rig.bodyPivot.position.y = crouch ? -0.28 : 0;
+  // Detect stopping deceleration for crisp foot-plant settle animation
+  const speedDrop = a.prevSpeed - speed;
+  if (speedDrop > 1.8 && speed < 1.2) {
+    a.stopSettle = Math.min(1, a.stopSettle + 0.65);
+  }
+  a.prevSpeed = speed;
+  a.stopSettle = THREE.MathUtils.damp(a.stopSettle, 0, 7, safeDt);
 
-  if (speed > 0.15) {
-    const strideFreq = crouch ? 6.5 : speed > 4.2 ? 12.5 : 8.5;
-    const amp = crouch ? 0.35 : speed > 4.2 ? 0.72 : 0.48;
-    const wave = Math.sin(time * strideFreq);
-    rig.leftLeg.rotation.x = wave * amp;
-    rig.rightLeg.rotation.x = -wave * amp;
-    rig.leftArm.rotation.x = -wave * amp * 0.75;
-    rig.rightArm.rotation.x = aiming ? -1.48 : wave * amp * 0.75;
-    rig.bodyPivot.position.y += Math.abs(Math.cos(time * strideFreq)) * (crouch ? 0.025 : 0.055);
-    rig.coatSkirt.scale.set(1 + Math.abs(wave) * 0.06, 1, 1 + Math.abs(wave) * 0.12);
-  } else {
-    const breathe = Math.sin(time * 2.1);
-    rig.leftLeg.rotation.x = 0;
-    rig.rightLeg.rotation.x = 0;
-    rig.leftArm.rotation.x = breathe * 0.04;
-    rig.rightArm.rotation.x = aiming ? -1.48 : -breathe * 0.04;
-    rig.bodyPivot.position.y += breathe * 0.012;
-    rig.coatSkirt.scale.set(1, 1, 1);
+  // Smoothly blend locomotion, posture, aim, banking, and accel lean
+  const targetMove = THREE.MathUtils.clamp(speed / 3.4, 0, 1);
+  const targetWalkRun = THREE.MathUtils.clamp((speed - 3.9) / 2.2, 0, 1);
+  a.moveBlend = THREE.MathUtils.damp(a.moveBlend, targetMove, 11, safeDt);
+  a.walkRunBlend = THREE.MathUtils.damp(a.walkRunBlend, targetWalkRun, 8, safeDt);
+  a.crouchBlend = THREE.MathUtils.damp(a.crouchBlend, crouch ? 1 : 0, 10, safeDt);
+  a.aimBlend = THREE.MathUtils.damp(a.aimBlend, aiming ? 1 : 0, 13, safeDt);
+
+  // Banking & torso twist during 360-degree turns (works both moving and turning in place)
+  const targetTurnLean = THREE.MathUtils.clamp(-turnRate * 0.042, -0.22, 0.22) * (0.35 + 0.65 * a.moveBlend);
+  a.turnLean = THREE.MathUtils.damp(a.turnLean, targetTurnLean, 10, safeDt);
+
+  // Forward lean when accelerating/sprinting; subtle backward brace when braking
+  const sprintLean = a.walkRunBlend * 0.14;
+  const accelPitch = THREE.MathUtils.clamp(accel * 0.012, -0.1, 0.11);
+  a.accelLean = THREE.MathUtils.damp(a.accelLean, sprintLean + accelPitch, 9, safeDt);
+
+  // Continuous stride phase integral — eliminates leg teleporting across walk <-> run <-> stop
+  const strideHz = THREE.MathUtils.lerp(
+    THREE.MathUtils.lerp(7.2, 9.2, a.moveBlend),
+    13.2,
+    a.walkRunBlend
+  ) * (1 - a.crouchBlend * 0.24);
+  if (a.moveBlend > 0.02 || Math.abs(turnRate) > 0.9) {
+    const turnDrive = a.moveBlend > 0.08 ? a.moveBlend : Math.min(0.42, Math.abs(turnRate) * 0.09);
+    a.stridePhase += safeDt * strideHz * turnDrive;
   }
 
+  // Smooth stride swing wave (scaled smoothly by moveBlend + subtle turn foot-shuffle)
+  const turnShuffle = (1 - a.moveBlend) * Math.min(0.28, Math.abs(turnRate) * 0.08);
+  const swingAmp =
+    (THREE.MathUtils.lerp(0.48, 0.78, a.walkRunBlend) * a.moveBlend + turnShuffle) *
+    (1 - a.crouchBlend * 0.34);
+
+  const wave = Math.sin(a.stridePhase);
+  const liftWave = Math.abs(Math.cos(a.stridePhase));
+  const breathe = Math.sin(time * 2.05);
+
+  // Base locomotion poses
+  let leftLegX = wave * swingAmp;
+  let rightLegX = -wave * swingAmp;
+  let leftArmX = -wave * swingAmp * THREE.MathUtils.lerp(0.72, 0.96, a.walkRunBlend) + breathe * 0.03 * (1 - a.moveBlend);
+  let rightArmX = wave * swingAmp * THREE.MathUtils.lerp(0.72, 0.96, a.walkRunBlend) - breathe * 0.03 * (1 - a.moveBlend);
+  let leftArmZ = -0.06 - a.walkRunBlend * 0.05;
+  let rightArmZ = 0.06 + a.walkRunBlend * 0.05;
+  let bodyY = -a.crouchBlend * 0.26;
+  let bodyX = a.crouchBlend * 0.24 + a.accelLean - a.stopSettle * 0.08;
+  let bodyYRot = -wave * 0.075 * a.moveBlend + a.turnLean * 0.55;
+  let bodyZRot = a.turnLean * 0.72;
+
+  // Dynamic bobbing (smooth transition from breathing to walk bounce to run stride)
+  const idleBob = breathe * 0.012 * (1 - a.moveBlend);
+  const walkBob = liftWave * THREE.MathUtils.lerp(0.042, 0.072, a.walkRunBlend) * a.moveBlend * (1 - a.crouchBlend * 0.45);
+  bodyY += idleBob + walkBob - a.stopSettle * 0.035;
+
+  // Aim override blends cleanly over locomotion
+  if (a.aimBlend > 0.01) {
+    rightArmX = THREE.MathUtils.lerp(rightArmX, -1.48, a.aimBlend);
+    rightArmZ = THREE.MathUtils.lerp(rightArmZ, -0.04, a.aimBlend);
+    leftArmX = THREE.MathUtils.lerp(leftArmX, -0.35, a.aimBlend * 0.45);
+  }
+
+  // Head look & natural idle scan
+  const idleScan = Math.sin(time * 0.65) * 0.08 * (1 - a.moveBlend);
+  const desiredHeadYaw = THREE.MathUtils.clamp(lookYawOffset, -0.75, 0.75) * (0.4 + 0.6 * (1 - a.aimBlend)) + idleScan;
+  a.headYaw = THREE.MathUtils.damp(a.headYaw, desiredHeadYaw, 8, safeDt);
+  let headX = a.crouchBlend * -0.14 - a.accelLean * 0.35;
+  let headY = a.headYaw + THREE.MathUtils.clamp(-turnRate * 0.05, -0.25, 0.25);
+
+  // Expressive one-shot actions (interact, investigate, door opening, pickup, reload)
+  if (a.actionTimer > 0 && a.actionKind !== 'none') {
+    a.actionTimer = Math.max(0, a.actionTimer - safeDt);
+    const t = 1 - a.actionTimer / a.actionDuration;
+    const envelope = Math.sin(t * Math.PI);
+
+    if (a.actionKind === 'door') {
+      rightArmX = THREE.MathUtils.lerp(rightArmX, -1.25, envelope);
+      rightArmZ = THREE.MathUtils.lerp(rightArmZ, -0.12, envelope);
+      bodyX += envelope * 0.1;
+      bodyYRot += envelope * -0.16;
+    } else if (a.actionKind === 'investigate') {
+      bodyY -= envelope * 0.22;
+      bodyX += envelope * 0.26;
+      rightArmX = THREE.MathUtils.lerp(rightArmX, -0.95, envelope);
+      leftArmX = THREE.MathUtils.lerp(leftArmX, -0.55, envelope);
+      headX += envelope * 0.32;
+      headY += Math.sin(t * Math.PI * 2) * 0.28 * envelope;
+    } else if (a.actionKind === 'pickup') {
+      bodyY -= envelope * 0.42;
+      bodyX += envelope * 0.48;
+      rightArmX = THREE.MathUtils.lerp(rightArmX, -0.9, envelope);
+      headX += envelope * 0.38;
+    } else if (a.actionKind === 'interact') {
+      rightArmX = THREE.MathUtils.lerp(rightArmX, -1.05, envelope);
+      rightArmZ = THREE.MathUtils.lerp(rightArmZ, -0.18, envelope);
+      bodyYRot += envelope * -0.12;
+    } else if (a.actionKind === 'reload') {
+      rightArmX = THREE.MathUtils.lerp(rightArmX, -1.12, envelope);
+      rightArmZ = THREE.MathUtils.lerp(rightArmZ, -0.35, envelope);
+      leftArmX = THREE.MathUtils.lerp(leftArmX, -1.05, envelope);
+      leftArmZ = THREE.MathUtils.lerp(leftArmZ, 0.35, envelope);
+      headX += envelope * 0.22;
+    }
+
+    if (a.actionTimer <= 0) {
+      a.actionKind = 'none';
+    }
+  }
+
+  // Apply smoothly blended transforms
+  rig.bodyPivot.position.y = bodyY;
+  rig.bodyPivot.rotation.x = bodyX;
+  rig.bodyPivot.rotation.y = bodyYRot;
+  rig.bodyPivot.rotation.z = bodyZRot;
+
+  rig.leftLeg.rotation.x = leftLegX;
+  rig.rightLeg.rotation.x = rightLegX;
+  rig.leftArm.rotation.x = leftArmX;
+  rig.leftArm.rotation.z = leftArmZ;
+  rig.rightArm.rotation.x = rightArmX;
+  rig.rightArm.rotation.z = rightArmZ;
+
+  rig.headPivot.rotation.x = headX;
+  rig.headPivot.rotation.y = headY;
+
+  // Responsive trench coat billow trailing behind speed & turn
+  const skirtFlareZ = 1 + (Math.abs(wave) * 0.14 * a.moveBlend) + a.walkRunBlend * 0.18;
+  const skirtFlareX = 1 + (Math.abs(wave) * 0.06 * a.moveBlend) + Math.abs(a.turnLean) * 0.32;
+  rig.coatSkirt.scale.set(skirtFlareX, 1, skirtFlareZ);
+  rig.coatSkirt.rotation.x = a.walkRunBlend * 0.14 + Math.max(0, accel * 0.01);
+  rig.coatSkirt.rotation.z = a.turnLean * 0.45;
+
   if (rig.pistol) {
-    rig.pistol.visible = aiming || rig.pistol.userData.alwaysVisible === true;
+    rig.pistol.visible = aiming || a.aimBlend > 0.15 || a.actionKind === 'reload' || rig.pistol.userData.alwaysVisible === true;
   }
 }
 

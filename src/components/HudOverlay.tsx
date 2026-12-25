@@ -195,7 +195,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         <button
           type="button"
           onClick={onInteract}
-          className="pointer-events-auto absolute left-1/2 -translate-x-1/2 flex items-center gap-2.5 px-4 py-2 bg-black/92 border border-white/80 text-white active:bg-white active:text-black transition-colors cursor-pointer max-w-[52vw]"
+          className="pointer-events-auto absolute left-1/2 -translate-x-1/2 flex items-center gap-2 px-3.5 py-2 bg-black/92 border border-white/80 text-white active:bg-white active:text-black transition-colors cursor-pointer max-w-[40vw] sm:max-w-[46vw]"
           style={{ bottom: 'max(0.95rem, env(safe-area-inset-bottom))' }}
         >
           <span className="text-left min-w-0">

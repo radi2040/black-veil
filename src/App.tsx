@@ -280,6 +280,7 @@ export default function App() {
       {/* Android / Mobile Twin-Thumb Touch Controls */}
       <TouchControls
         visible={showTouch}
+        joystickMode={settings.joystickMode}
         crouching={hud?.crouching ?? false}
         sprinting={hud?.running ?? false}
         opacity={settings.touchOpacity}
